@@ -1,0 +1,115 @@
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+    }
+
+    environment {
+        APP_NAME       = "devops-flask-app"
+        CONTAINER_NAME = "smoke-${APP_NAME}-${BUILD_NUMBER}"
+        HOST_PORT      = "15000"
+        CONTAINER_PORT = "5000"
+        TAG_VERSION    = "${env.GIT_TAG_NAME ?: env.TAG_NAME ?: 'v1.0.0'}"
+    }
+
+    stages {
+        stage('1. Checkout') {
+            steps {
+                checkout scm
+                sh '''
+                    git status -s
+                    git describe --tags --always || true
+                '''
+            }
+        }
+
+        stage('2. Setup') {
+            steps {
+                sh '''
+                    python3 --version || true
+                    docker --version
+                    docker info --format '{{.ServerVersion}}'
+                '''
+            }
+        }
+
+        stage('3. Build') {
+            parallel {
+                stage('Runtime Python 3.10') {
+                    steps {
+                        sh '''
+                            echo "Build image versionnée (Python 3.10)..."
+                            docker build --build-arg PYTHON_VERSION=3.10 \
+                                -t ${APP_NAME}:py310-${TAG_VERSION} .
+                        '''
+                    }
+                }
+                stage('Runtime Python 3.11') {
+                    steps {
+                        sh '''
+                            echo "Build image versionnée (Python 3.11)..."
+                            docker build \
+                                -t ${APP_NAME}:py311-${TAG_VERSION} \
+                                -t ${APP_NAME}:${TAG_VERSION} \
+                                -t ${APP_NAME}:latest .
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('4. Run (Docker)') {
+            steps {
+                sh '''
+                    docker rm -f ${CONTAINER_NAME} >/dev/null 2>&1 || true
+                    docker run -d --name ${CONTAINER_NAME} \
+                        -p ${HOST_PORT}:${CONTAINER_PORT} \
+                        ${APP_NAME}:${TAG_VERSION}
+                    docker ps --filter "name=${CONTAINER_NAME}"
+                '''
+            }
+        }
+
+        stage('5. Smoke Test') {
+            steps {
+                sh '''
+                    chmod +x smoke.sh
+                    ./smoke.sh "http://127.0.0.1:${HOST_PORT}/" 10 2
+                '''
+            }
+        }
+
+        stage('6. Archive Artifacts') {
+            steps {
+                script {
+                    def statusLabel = currentBuild.currentResult ?: 'SUCCESS'
+                    writeFile file: 'pipeline-report.txt', text: """========================================
+RAPPORT D'EXECUTION PIPELINE VERSIONNE
+========================================
+Job Name      : ${env.JOB_NAME}
+Build Number  : ${env.BUILD_NUMBER}
+Tag / Version : ${TAG_VERSION}
+Statut global : ${statusLabel}
+Date          : ${new Date()}
+========================================
+"""
+                }
+                sh '''
+                    docker logs ${CONTAINER_NAME} > container-logs.txt 2>&1 || true
+                '''
+                archiveArtifacts artifacts: 'smoke-result.txt, pipeline-report.txt, container-logs.txt',
+                                allowEmptyArchive: true
+            }
+        }
+    }
+
+    post {
+        always {
+            sh '''
+                docker rm -f ${CONTAINER_NAME} >/dev/null 2>&1 || true
+                docker image prune -f >/dev/null 2>&1 || true
+            '''
+        }
+    }
+}
