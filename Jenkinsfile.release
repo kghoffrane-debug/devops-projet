@@ -1,105 +1,85 @@
 pipeline {
     agent any
-
-    options {
-        timestamps()
-    }
+    options { timestamps(); disableConcurrentBuilds() }
 
     environment {
-        APP_NAME       = "devops-flask-app"
-        CONTAINER_NAME = "smoke-${APP_NAME}-${BUILD_NUMBER}"
-        HOST_PORT      = "15000"
-        CONTAINER_PORT = "5000"
-        TAG_VERSION    = "${env.GIT_TAG_NAME ?: env.TAG_NAME ?: 'v1.0.0'}"
+        IMAGE     = 'mon-app'
+        VERSION   = "${env.TAG_NAME}"
+        CONTAINER = "app-release-${env.BUILD_NUMBER}"
+        HOST_PORT = '5200'
     }
 
     stages {
-        stage('1. Checkout') {
+        stage('Checkout') {
             steps {
                 checkout scm
                 sh '''
-                    git status -s
-                    git describe --tags --always || true
+                    echo "Release : ${VERSION}"
+                    git rev-parse HEAD > commit.txt
                 '''
             }
         }
 
-        stage('2. Setup') {
+        stage('Setup') {
             steps {
                 sh '''
-                    python3 --version || true
                     docker --version
-                    docker info --format '{{.ServerVersion}}'
-                '''
-            }
-        }
-
-        stage('3. Build') {
-            parallel {
-                stage('Runtime Python 3.10') {
-                    steps {
-                        sh '''
-                            echo "Build image versionnée (Python 3.10)..."
-                            docker build --build-arg PYTHON_VERSION=3.10 \
-                                -t ${APP_NAME}:py310-${TAG_VERSION} .
-                        '''
-                    }
-                }
-                stage('Runtime Python 3.11') {
-                    steps {
-                        sh '''
-                            echo "Build image versionnée (Python 3.11)..."
-                            docker build \
-                                -t ${APP_NAME}:py311-${TAG_VERSION} \
-                                -t ${APP_NAME}:${TAG_VERSION} \
-                                -t ${APP_NAME}:latest .
-                        '''
-                    }
-                }
-            }
-        }
-
-        stage('4. Run (Docker)') {
-            steps {
-                sh '''
-                    docker rm -f ${CONTAINER_NAME} >/dev/null 2>&1 || true
-                    docker run -d --name ${CONTAINER_NAME} \
-                        -p ${HOST_PORT}:${CONTAINER_PORT} \
-                        ${APP_NAME}:${TAG_VERSION}
-                    docker ps --filter "name=${CONTAINER_NAME}"
-                '''
-            }
-        }
-
-        stage('5. Smoke Test') {
-            steps {
-                sh '''
                     chmod +x smoke.sh
-                    ./smoke.sh "http://127.0.0.1:${HOST_PORT}/" 10 2
+                    case "${VERSION}" in
+                      v[0-9]*.[0-9]*.[0-9]*) echo "Tag valide : ${VERSION}" ;;
+                      *) echo "Tag invalide : ${VERSION}"; exit 1 ;;
+                    esac
                 '''
             }
         }
 
-        stage('6. Archive Artifacts') {
-            steps {
-                script {
-                    def statusLabel = currentBuild.currentResult ?: 'SUCCESS'
-                    writeFile file: 'pipeline-report.txt', text: """========================================
-RAPPORT D'EXECUTION PIPELINE VERSIONNE
-========================================
-Job Name      : ${env.JOB_NAME}
-Build Number  : ${env.BUILD_NUMBER}
-Tag / Version : ${TAG_VERSION}
-Statut global : ${statusLabel}
-Date          : ${new Date()}
-========================================
-"""
+        stage('Build') {
+            parallel {
+                stage('Python 3.11') {
+                    steps {
+                        sh '''#!/bin/bash
+                        set -o pipefail
+                        docker build --build-arg PYTHON_VERSION=3.11 --build-arg APP_VERSION=${VERSION} \
+                            -t ${IMAGE}:${VERSION}-py311 . 2>&1 | tee build-py311.log
+                        '''
+                    }
                 }
-                sh '''
-                    docker logs ${CONTAINER_NAME} > container-logs.txt 2>&1 || true
+                stage('Python 3.12') {
+                    steps {
+                        sh '''#!/bin/bash
+                        set -o pipefail
+                        docker build --build-arg PYTHON_VERSION=3.12 --build-arg APP_VERSION=${VERSION} \
+                            -t ${IMAGE}:${VERSION} . 2>&1 | tee build-py312.log
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Run (Docker)') {
+            steps {
+                sh 'docker run -d -p ${HOST_PORT}:5000 --name ${CONTAINER} ${IMAGE}:${VERSION}'
+            }
+        }
+
+        stage('Smoke Test') {
+            steps {
+                sh '''#!/bin/bash
+                bash smoke.sh http://host.docker.internal:${HOST_PORT}/health smoke-result.txt || exit 1
+                if curl -fs http://host.docker.internal:${HOST_PORT}/ | grep -q "${VERSION}"; then
+                    echo "VERSION CHECK: PASSED (${VERSION})" | tee -a smoke-result.txt
+                else
+                    echo "VERSION CHECK: FAILED (${VERSION})" | tee -a smoke-result.txt
+                    exit 1
+                fi
                 '''
-                archiveArtifacts artifacts: 'smoke-result.txt, pipeline-report.txt, container-logs.txt',
-                                allowEmptyArchive: true
+            }
+        }
+
+        stage('Archive Artifacts') {
+            steps {
+                sh 'docker save ${IMAGE}:${VERSION} | gzip > ${IMAGE}-${VERSION}.tar.gz'
+                archiveArtifacts artifacts: '*.tar.gz', fingerprint: true
             }
         }
     }
@@ -107,9 +87,21 @@ Date          : ${new Date()}
     post {
         always {
             sh '''
-                docker rm -f ${CONTAINER_NAME} >/dev/null 2>&1 || true
-                docker image prune -f >/dev/null 2>&1 || true
+                docker logs ${CONTAINER} > container.log 2>&1 || true
+                {
+                  echo "Pipeline : release"
+                  echo "Version  : ${VERSION}"
+                  echo "Build    : ${BUILD_NUMBER}"
+                  echo "Statut   : ''' + (currentBuild.currentResult ?: 'UNKNOWN') + '''"
+                  echo "Commit   : $(cat commit.txt 2>/dev/null)"
+                  echo "Date     : $(date '+%Y-%m-%d %H:%M:%S')"
+                  echo "Smoke    : $(grep -E 'SMOKE TEST' smoke-result.txt 2>/dev/null | tail -1)"
+                  echo "Version  : $(grep -E 'VERSION CHECK' smoke-result.txt 2>/dev/null | tail -1)"
+                } > pipeline-report.txt
+                docker rm -f ${CONTAINER} || true
             '''
+            archiveArtifacts artifacts: 'commit.txt,build-*.log,smoke-result.txt,container.log,pipeline-report.txt,*.tar.gz',
+                             fingerprint: true, allowEmptyArchive: true
         }
     }
 }
