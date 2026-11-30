@@ -22,13 +22,13 @@ pipeline {
             }
         }
 
-        stage('Setup & Verify') {
-            steps {
-                bat 'python --version'
-                bat 'python -m py_compile app.py'
-                bat 'python -m pip install -r requirements.txt'
-            }
+    stage('Setup & Verify') {
+        steps {
+            bat 'docker --version'
+            bat 'docker info'
+            echo 'Python dependencies will be installed inside Docker.'
         }
+    }
 
         stage('Build Docker Image') {
             steps {
