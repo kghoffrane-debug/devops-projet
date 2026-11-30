@@ -46,9 +46,21 @@ pipeline {
 
         stage('Smoke Test') {
             steps {
-                bat '''
-                powershell -NoProfile -ExecutionPolicy Bypass -Command "$ok=$false; for($i=0;$i -lt 30;$i++){ try { $r=Invoke-WebRequest -Uri 'http://localhost:%APP_PORT%/health' -TimeoutSec 3; if($r.StatusCode -eq 200){$ok=$true; 'Health check OK (HTTP 200)' | Out-File -FilePath smoke-result.txt; break } } catch { Start-Sleep -Seconds 2 } }; if(-not $ok){ 'Health check FAILED' | Out-File -FilePath smoke-result.txt; exit 1 }"
-                '''
+                script {
+                    def result = bat(
+                    returnStatus: true,
+                    script: '''
+                    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ok=$false; for($i=0;$i -lt 15;$i++){ try { $r=Invoke-WebRequest -Uri 'http://localhost:5001/health' -TimeoutSec 3; if($r.StatusCode -eq 200){$ok=$true; 'SMOKE TEST PASSED (HTTP 200)' | Out-File smoke-result.txt; break } } catch { Write-Host $_.Exception.Message; Start-Sleep -Seconds 2 } }; if(-not $ok){ 'SMOKE TEST FAILED' | Out-File smoke-result.txt; exit 1 }"
+                    '''
+                    )
+
+                    if (result != 0) {
+                        bat '''
+                        "C:\\Users\\HP\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin\\docker.exe" logs %CONTAINER_NAME%
+                        '''
+                        error('Smoke Test failed: application is not responding.')
+                    }
+                }
             }
         }
 
