@@ -44,25 +44,39 @@ pipeline {
             }
         }
 
-        stage('Smoke Test') {
-            steps {
-                script {
-                    def result = bat(
-                    returnStatus: true,
-                    script: '''
-                    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ok=$false; for($i=0;$i -lt 15;$i++){ try { $r=Invoke-WebRequest -Uri 'http://localhost:5001/health' -TimeoutSec 3; if($r.StatusCode -eq 200){$ok=$true; 'SMOKE TEST PASSED (HTTP 200)' | Out-File smoke-result.txt; break } } catch { Write-Host $_.Exception.Message; Start-Sleep -Seconds 2 } }; if(-not $ok){ 'SMOKE TEST FAILED' | Out-File smoke-result.txt; exit 1 }"
-                    '''
-                    )
+        
+stage('Smoke Test') {
+    steps {
+        script {
+            def success = false
 
-                    if (result != 0) {
-                        bat '''
-                        "C:\\Users\\HP\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin\\docker.exe" logs %CONTAINER_NAME%
-                        '''
-                        error('Smoke Test failed: application is not responding.')
-                    }
+            for (int i = 0; i < 15; i++) {
+                def result = bat(
+                    script: 'curl.exe -s -o NUL -w "%%{http_code}" http://localhost:5001/health',
+                    returnStdout: true
+                ).trim()
+
+                echo "HTTP status: ${result}"
+
+                if (result == '200') {
+                    success = true
+                    writeFile file: 'smoke-result.txt',
+                              text: 'SMOKE TEST PASSED (HTTP 200)'
+                    break
                 }
+
+                sleep 2
+            }
+
+            if (!success) {
+                writeFile file: 'smoke-result.txt',
+                          text: 'SMOKE TEST FAILED'
+                error('Smoke Test failed: application is not responding.')
             }
         }
+    }
+}
+
 
         stage('Archive Artifacts') {
             steps {
