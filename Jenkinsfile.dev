@@ -1,0 +1,63 @@
+pipeline {
+  agent any
+  environment {
+    IMAGE = 'mon-app'
+    CONTAINER = "app-dev-${env.BUILD_NUMBER}"
+    HOST_PORT = '5202'
+  }
+  stages {
+    stage('Checkout') {
+      steps {
+        checkout scm
+        sh 'git log -1 --oneline | tee commit.txt'
+      }
+    }
+    stage('Setup') {
+      steps {
+        sh 'docker version --format "{{.Server.Version}}"'
+      }
+    }
+    stage('Build (parallel)') {
+      parallel {
+        stage('Python 3.10') {
+          steps {
+            sh 'set -o pipefail; docker build --build-arg PYTHON_VERSION=3.10 --build-arg APP_VERSION=dev-${BUILD_NUMBER} -t ${IMAGE}:py310 . 2>&1 | tee build-py310.log'
+          }
+        }
+        stage('Python 3.11') {
+          steps {
+            sh 'set -o pipefail; docker build --build-arg PYTHON_VERSION=3.11 --build-arg APP_VERSION=dev-${BUILD_NUMBER} -t ${IMAGE}:py311 . 2>&1 | tee build-py311.log'
+          }
+        }
+        stage('Python 3.12') {
+          steps {
+            sh 'set -o pipefail; docker build --build-arg PYTHON_VERSION=3.12 --build-arg APP_VERSION=dev-${BUILD_NUMBER} -t ${IMAGE}:py312 . 2>&1 | tee build-py312.log'
+          }
+        }
+      }
+    }
+    stage('Run (Docker)') {
+      steps {
+        sh 'docker run -d --name ${CONTAINER} -p ${HOST_PORT}:5000 ${IMAGE}:py312'
+      }
+    }
+    stage('Smoke Test') {
+      steps {
+        sh 'chmod +x smoke.sh; ./smoke.sh http://host.docker.internal:${HOST_PORT}/health smoke-result.txt'
+      }
+    }
+    stage('Archive Artifacts') {
+      steps {
+        sh 'docker logs ${CONTAINER} > container.log 2>&1 || true'
+        archiveArtifacts artifacts: 'build-*.log, smoke-result.txt, container.log, commit.txt', allowEmptyArchive: true
+      }
+    }
+  }
+  post {
+    always {
+      sh 'docker rm -f ${CONTAINER} || true'
+      sh 'echo "Build ${BUILD_NUMBER}" > pipeline-report.txt'
+      archiveArtifacts artifacts: 'pipeline-report.txt', allowEmptyArchive: true
+    }
+  }
+}
