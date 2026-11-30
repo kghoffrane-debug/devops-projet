@@ -31,16 +31,15 @@ pipeline {
 
         stage('Build Docker Image') {
             steps {
-                bat 'docker --version'
-                bat 'docker build -t %IMAGE_NAME%:%BUILD_NUMBER% .'
+                bat '"C:\\Users\\HP\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin\\docker.exe" build -t %IMAGE_NAME%:%BUILD_NUMBER% .'
             }
         }
 
         stage('Run Container') {
             steps {
                 bat '''
-                    docker rm -f %CONTAINER_NAME% 2>NUL
-                    docker run -d --name %CONTAINER_NAME% -p %APP_PORT%:5000 %IMAGE_NAME%:%BUILD_NUMBER%
+                "C:\\Users\\HP\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin\\docker.exe" rm -f %CONTAINER_NAME% 2>NUL
+                "C:\\Users\\HP\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin\\docker.exe" run -d --name %CONTAINER_NAME% -p %APP_PORT%:5000 %IMAGE_NAME%:%BUILD_NUMBER%
                 '''
             }
         }
@@ -55,19 +54,19 @@ pipeline {
 
         stage('Archive Artifacts') {
             steps {
-                bat 'docker logs %CONTAINER_NAME% > container.log 2>&1'
+                bat '"C:\\Users\\HP\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin\\docker.exe" logs %CONTAINER_NAME% > container.log 2>&1'
                 archiveArtifacts artifacts: 'commit.txt,smoke-result.txt,container.log', allowEmptyArchive: true
             }
         }
     }
 
-    post {
-        always {
-            bat '''
-                docker rm -f %CONTAINER_NAME% 2>NUL
-                docker image rm %IMAGE_NAME%:%BUILD_NUMBER% 2>NUL
+        post {
+            always {
+                bat '''
+                "C:\\Users\\HP\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin\\docker.exe" rm -f %CONTAINER_NAME% 2>NUL
+                "C:\\Users\\HP\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin\\docker.exe" image rm %IMAGE_NAME%:%BUILD_NUMBER% 2>NUL
                 exit /b 0
-            '''
+                '''
+            }
         }
-    }
 }
