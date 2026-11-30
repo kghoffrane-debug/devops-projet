@@ -45,23 +45,26 @@ pipeline {
         }
 
         
+
 stage('Smoke Test') {
     steps {
         script {
+            def containerName = "quiz-devops-dev-${BUILD_NUMBER}"
             def success = false
 
-            for (int i = 0; i < 15; i++) {
+            for (int i = 0; i < 10; i++) {
                 def result = bat(
-                    script: 'curl.exe -s -o NUL -w "%%{http_code}" http://localhost:5001/health',
-                    returnStdout: true
-                ).trim()
+                    script: """
+                    "C:\\Users\\HP\\AppData\\Local\\Programs\\DockerDesktop\\resources\\bin\\docker.exe" exec ${containerName} python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3).status"
+                    """,
+                    returnStatus: true
+                )
 
-                echo "HTTP status: ${result}"
-
-                if (result == '200') {
+                if (result == 0) {
                     success = true
                     writeFile file: 'smoke-result.txt',
                               text: 'SMOKE TEST PASSED (HTTP 200)'
+                    echo 'SMOKE TEST PASSED (HTTP 200)'
                     break
                 }
 
@@ -71,11 +74,12 @@ stage('Smoke Test') {
             if (!success) {
                 writeFile file: 'smoke-result.txt',
                           text: 'SMOKE TEST FAILED'
-                error('Smoke Test failed: application is not responding.')
+                error('Smoke Test failed: /health check failed.')
             }
         }
     }
 }
+
 
 
         stage('Archive Artifacts') {
