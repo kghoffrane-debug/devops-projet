@@ -149,7 +149,7 @@ def home():
     return PAGE.replace("__VERSION__", VERSION).replace("__TOTAL__", str(TOTAL))
 
 
-@app.get("/health")
+@app.get("/healthz")
 def health():
     return jsonify(status="ok")
 
