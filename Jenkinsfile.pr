@@ -1,0 +1,106 @@
+pipeline {
+    agent any
+    options { timestamps(); disableConcurrentBuilds() }
+
+    environment {
+        IMAGE     = 'mon-app'
+        VERSION   = "pr-${env.CHANGE_ID}-${env.BUILD_NUMBER}"
+        CONTAINER = "app-pr-${env.BUILD_NUMBER}"
+        HOST_PORT = '5201'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+                sh '''
+                    echo "Pull Request : #${CHANGE_ID} -> ${CHANGE_TARGET}"
+                    echo "Branche source : ${CHANGE_BRANCH}"
+                    git rev-parse HEAD > commit.txt
+                '''
+            }
+        }
+
+        stage('Setup') {
+            steps {
+                sh '''
+                    docker --version
+                    chmod +x smoke.sh
+                '''
+            }
+        }
+
+        stage('Build (rapide)') {
+            steps {
+                sh '''#!/bin/bash
+                set -o pipefail
+                docker build --build-arg PYTHON_VERSION=3.12 --build-arg APP_VERSION=${VERSION} \
+                    -t ${IMAGE}:${VERSION} . 2>&1 | tee build.log
+                '''
+            }
+        }
+
+        stage('Run (Docker)') {
+            steps {
+                sh 'docker run -d -p ${HOST_PORT}:5000 --name ${CONTAINER} ${IMAGE}:${VERSION}'
+            }
+        }
+
+        stage('Smoke Test') {
+            steps {
+                sh '''#!/bin/bash
+                bash smoke.sh http://host.docker.internal:${HOST_PORT}/health smoke-result.txt || exit 1
+                if curl -fs http://host.docker.internal:${HOST_PORT}/ | grep -q "${VERSION}"; then
+                    echo "VERSION CHECK: PASSED (${VERSION})" | tee -a smoke-result.txt
+                else
+                    echo "VERSION CHECK: FAILED (${VERSION})" | tee -a smoke-result.txt
+                    exit 1
+                fi
+                '''
+            }
+        }
+
+        stage('Archive Artifacts') {
+            steps {
+                sh '''
+                    docker logs ${CONTAINER} > container.log 2>&1 || true
+                    {
+                      echo "Pipeline : PR"
+                      echo "Version  : ${VERSION}"
+                      echo "Build    : ${BUILD_NUMBER}"
+                      echo "PR       : #${CHANGE_ID} -> ${CHANGE_TARGET}"
+                      echo "Commit   : $(cat commit.txt 2>/dev/null)"
+                      echo "Date     : $(date '+%Y-%m-%d %H:%M:%S')"
+                      echo "Smoke    : $(grep -E 'SMOKE TEST' smoke-result.txt 2>/dev/null | tail -1)"
+                      echo "Version  : $(grep -E 'VERSION CHECK' smoke-result.txt 2>/dev/null | tail -1)"
+                    } > pipeline-report.txt
+                '''
+                archiveArtifacts artifacts: 'commit.txt,build.log,smoke-result.txt,container.log,pipeline-report.txt',
+                                 fingerprint: true, allowEmptyArchive: true
+            }
+        }
+    }
+
+    post {
+        always {
+            // Cleanup + archivage des logs même si un stage a échoué
+            sh '''
+                docker logs ${CONTAINER} > container.log 2>&1 || true
+                {
+                  echo "Pipeline : PR"
+                  echo "Version  : ${VERSION}"
+                  echo "Build    : ${BUILD_NUMBER}"
+                  echo "PR       : #${CHANGE_ID} -> ${CHANGE_TARGET}"
+                  echo "Commit   : $(cat commit.txt 2>/dev/null)"
+                  echo "Date     : $(date '+%Y-%m-%d %H:%M:%S')"
+                  echo "Smoke    : $(grep -E 'SMOKE TEST' smoke-result.txt 2>/dev/null | tail -1)"
+                  echo "Version  : $(grep -E 'VERSION CHECK' smoke-result.txt 2>/dev/null | tail -1)"
+                } > pipeline-report.txt
+                docker rm -f ${CONTAINER} || true
+                docker image rm ${IMAGE}:${VERSION} || true
+            '''
+            archiveArtifacts artifacts: 'commit.txt,build.log,smoke-result.txt,container.log,pipeline-report.txt',
+                             fingerprint: true, allowEmptyArchive: true
+        }
+    }
+}
